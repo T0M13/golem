@@ -1,0 +1,13 @@
+# Keep text files consistent for everyone who clones this repo.
+* text=auto eol=lf
+
+# Windows launchers must keep CRLF or cmd.exe mis-parses them
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets
+*.gif binary
+*.png binary
+*.jpg binary
+*.glb binary
+*.fbx binary

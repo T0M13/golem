@@ -1,9 +1,9 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Forge3D â€” image to 3D</title>
+  <title>Golem — picture to 3D model</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -20,7 +20,7 @@
         <span>Golem</span>
       </div>
       <div class="engine-pill" id="enginePill" title="ComfyUI backend status">
-        <i></i><span id="engineText">checkingâ€¦</span>
+        <i></i><span id="engineText">checking…</span>
       </div>
     </div>
   </header>
@@ -60,18 +60,18 @@
         <label class="field">
           <span>Poly budget</span>
           <select id="poly">
-            <option value="lowpoly">Low poly â€” 1.5k tris</option>
-            <option value="game" selected>Game asset â€” 8k tris</option>
-            <option value="detailed">Detailed â€” 25k tris</option>
-            <option value="max">Max â€” 50k tris</option>
+            <option value="lowpoly">Low poly — 1.5k tris</option>
+            <option value="game" selected>Game asset — 8k tris</option>
+            <option value="detailed">Detailed — 25k tris</option>
+            <option value="max">Max — 50k tris</option>
           </select>
         </label>
         <label class="field" id="texField">
           <span>Texture</span>
           <select id="texture">
-            <option value="512">512 â€” tiny</option>
-            <option value="1024" selected>1024 â€” balanced</option>
-            <option value="2048">2048 â€” sharp</option>
+            <option value="512">512 — tiny</option>
+            <option value="1024" selected>1024 — balanced</option>
+            <option value="2048">2048 — sharp</option>
           </select>
         </label>
       </div>
@@ -116,7 +116,7 @@
           </div>
           <div class="overlay-busy hidden" id="overlayBusy">
             <div class="spinner"></div>
-            <p id="busyText">Workingâ€¦</p>
+            <p id="busyText">Working…</p>
             <small id="busySub"></small>
           </div>
           <div class="overlay-error hidden" id="overlayError">
