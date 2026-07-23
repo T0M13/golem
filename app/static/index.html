@@ -138,6 +138,57 @@
         </div>
       </div>
     </section>
+
+    <details class="panel queue-panel" id="queuePanel">
+      <summary class="queue-toggle">
+        <div>
+          <p class="eyebrow">Optional batch tool</p>
+          <h2>Generation queue</h2>
+          <p class="queue-sub">Process a folder of images unattended.</p>
+        </div>
+        <div class="queue-summary">
+          <strong id="queueCount">0 jobs</strong>
+          <span id="queueState">Idle</span>
+        </div>
+      </summary>
+
+      <div class="queue-body">
+        <div class="queue-toolbar">
+          <label class="queue-add">
+            <input type="file" id="queueFiles" accept="image/png,image/jpeg,image/webp" multiple hidden />
+            <span>Add reference images</span>
+          </label>
+          <label class="queue-collection field">
+            <span>Collection folder</span>
+            <input id="queueCollection" value="Fruit Collection" maxlength="100" />
+          </label>
+          <label class="queue-retries field">
+            <span>Retries</span>
+            <select id="queueRetries">
+              <option value="0">None</option>
+              <option value="1" selected>1 retry</option>
+              <option value="2">2 retries</option>
+            </select>
+          </label>
+          <button class="go queue-start" id="queueStart">Start queue</button>
+          <button class="dl hidden" id="queuePause">Pause after current</button>
+          <button class="dl hidden" id="queueRetry">Retry failed</button>
+        </div>
+
+        <div class="queue-note">
+          <span>Each image uses the settings above when it is added.</span>
+          <span>Folder mode: put PNG/JPG files in <code>data/inbox</code>, then
+            <button class="text-button" id="queueScan">scan folder</button>.</span>
+          <span id="queueOutput"></span>
+        </div>
+
+        <div class="queue-empty" id="queueEmpty">
+          <strong>No jobs yet</strong>
+          <span>Select all your fruit PNGs at once. Filenames become asset names.</span>
+        </div>
+        <div class="queue-list hidden" id="queueList"></div>
+      </div>
+    </details>
   </main>
 
   <script src="/static/vendor/three.min.js"></script>

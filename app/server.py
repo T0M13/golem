@@ -12,6 +12,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -41,6 +42,7 @@ COMFY_PORT = COMFY_URL.rsplit(":", 1)[-1]
 # Idle shutdown: if no browser tab has checked in for this long, Golem exits
 # (and stops the ComfyUI it started). 0 disables it.
 IDLE_TIMEOUT = float(os.environ.get("GOLEM_IDLE_TIMEOUT", "180"))
+QUEUE_JOB_TIMEOUT = float(os.environ.get("GOLEM_QUEUE_JOB_TIMEOUT", "7200"))
 
 
 def _find_comfy() -> Path:
@@ -74,6 +76,117 @@ COMFY_PATH = _find_comfy()
 comfy = ComfyClient(COMFY_URL)
 JOBS: dict[str, dict] = {}
 _JOBS_LOCK = threading.Lock()
+
+# Persistent unattended queue. Source images are copied into queue/inputs and
+# finished assets into collections/<collection>/<asset>/, so closing the
+# browser never loses a batch.
+QUEUE_ROOT = DATA / "queue"
+QUEUE_INPUTS = QUEUE_ROOT / "inputs"
+QUEUE_FILE = QUEUE_ROOT / "state.json"
+INBOX = DATA / "inbox"
+COLLECTIONS = DATA / "collections"
+for _folder in (QUEUE_ROOT, QUEUE_INPUTS, INBOX, COLLECTIONS):
+    _folder.mkdir(parents=True, exist_ok=True)
+
+_QUEUE_LOCK = threading.RLock()
+_QUEUE_WAKE = threading.Event()
+_QUEUE_THREAD: threading.Thread | None = None
+
+
+def _default_queue() -> dict:
+    return {
+        "running": False,
+        "collection": "Fruit Collection",
+        "created": time.time(),
+        "finished": None,
+        "items": [],
+    }
+
+
+def _load_queue() -> dict:
+    if not QUEUE_FILE.is_file():
+        return _default_queue()
+    try:
+        state = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or not isinstance(state.get("items"), list):
+            raise ValueError("invalid queue state")
+    except (OSError, ValueError, json.JSONDecodeError):
+        return _default_queue()
+    # A process may have been closed during generation. Safely resume that item.
+    for item in state["items"]:
+        if item.get("status") in ("uploading", "queued", "running", "saving"):
+            item["status"] = "pending"
+            item["error"] = "Golem restarted; job returned to the queue"
+            item.pop("job_id", None)
+    state.setdefault("running", False)
+    state.setdefault("collection", "Fruit Collection")
+    state.setdefault("finished", None)
+    return state
+
+
+QUEUE = _load_queue()
+
+
+def _save_queue_locked() -> None:
+    """Atomically persist QUEUE. Caller must hold _QUEUE_LOCK."""
+    tmp = QUEUE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(QUEUE, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, QUEUE_FILE)
+
+
+def _safe_name(value: str, fallback: str = "asset") -> str:
+    value = re.sub(r"[^\w\- ]+", "", str(value), flags=re.UNICODE).strip()
+    value = re.sub(r"[\s_]+", "-", value).strip("-").lower()
+    return value[:80] or fallback
+
+
+def _queue_counts_locked() -> dict:
+    counts = {key: 0 for key in ("pending", "uploading", "queued", "running",
+                                 "saving", "done", "failed")}
+    for item in QUEUE["items"]:
+        status = item.get("status", "pending")
+        counts[status] = counts.get(status, 0) + 1
+    counts["total"] = len(QUEUE["items"])
+    return counts
+
+
+def _queue_public() -> dict:
+    with _QUEUE_LOCK:
+        items = []
+        for source in QUEUE["items"]:
+            item = {
+                key: source[key]
+                for key in ("id", "name", "description", "status", "error", "attempts",
+                            "max_retries", "mode", "detail", "poly", "texture", "seed",
+                            "created", "duration", "output_dir", "stats")
+                if key in source
+            }
+            item["source_url"] = f"/api/queue/source/{source['id']}"
+            if source.get("status") == "done":
+                item["preview_url"] = (
+                    f"/api/queue/model/{source['id']}" if source.get("preview_file") else None
+                )
+                item["downloads"] = [
+                    {
+                        "label": entry["label"],
+                        "url": f"/api/queue/download/{source['id']}/{index}",
+                    }
+                    for index, entry in enumerate(source.get("downloads", []))
+                ]
+            items.append(item)
+        return {
+            "running": bool(QUEUE.get("running")),
+            "collection": QUEUE.get("collection", "Fruit Collection"),
+            "output_root": str(COLLECTIONS.resolve()),
+            "inbox": str(INBOX.resolve()),
+            "counts": _queue_counts_locked(),
+            "items": items,
+        }
+
+
+def _queue_item(item_id: str) -> dict | None:
+    with _QUEUE_LOCK:
+        return next((item for item in QUEUE["items"] if item.get("id") == item_id), None)
 
 # Last time a browser tab said "I'm still here" (see /api/ping).
 LAST_SEEN = time.time()
@@ -275,6 +388,334 @@ def _extract_error(status: dict) -> str:
     return "generation failed"
 
 
+def _decode_image_data(data_url: str) -> tuple[bytes, str]:
+    match = re.match(r"^data:(image/[\w.+-]+);base64,(.+)$", data_url or "", re.DOTALL)
+    if not match:
+        raise ValueError("image required (data URL)")
+    try:
+        return base64.b64decode(match.group(2), validate=True), match.group(1).lower()
+    except Exception as exc:
+        raise ValueError("bad image data") from exc
+
+
+def _image_extension(mime: str) -> str:
+    return {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/jpg": "jpg",
+        "image/webp": "webp",
+    }.get(mime.lower(), "png")
+
+
+def _build_workflow(up_name: str, job_id: str, options: dict) -> dict:
+    mode = options["mode"]
+    common = {
+        "seed": options["seed"],
+        "detail": options["detail"],
+        "poly": options["poly"],
+    }
+    if mode == "rigged_textured":
+        return build_textured_rigged_workflow(
+            up_name, job_id, texture=options["texture"],
+            no_fingers=options["no_fingers"], **common,
+        )
+    if mode == "rigged":
+        return build_rigged_workflow(
+            up_name, job_id, no_fingers=options["no_fingers"], **common,
+        )
+    if mode == "textured":
+        return build_textured_workflow(
+            up_name, job_id, texture=options["texture"], **common,
+        )
+    return build_mesh_workflow(up_name, job_id, **common)
+
+
+def _generation_options(payload: dict) -> dict:
+    mode = str(payload.get("mode", "textured"))
+    if mode not in ("mesh", "textured", "rigged", "rigged_textured"):
+        raise ValueError("unknown mode")
+    detail = str(payload.get("detail", "standard"))
+    poly = str(payload.get("poly", "game"))
+    texture = str(payload.get("texture", "1024"))
+    if detail not in ("fast", "standard", "high"):
+        raise ValueError("unknown detail preset")
+    if poly not in ("lowpoly", "game", "detailed", "max"):
+        raise ValueError("unknown poly preset")
+    if texture not in ("512", "1024", "2048"):
+        raise ValueError("unknown texture preset")
+    try:
+        seed = max(0, int(payload.get("seed", 42)))
+        max_retries = min(5, max(0, int(payload.get("max_retries", 1))))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("seed and retries must be numbers") from exc
+    return {
+        "mode": mode,
+        "detail": detail,
+        "poly": poly,
+        "texture": texture,
+        "seed": seed,
+        "no_fingers": bool(payload.get("no_fingers", False)),
+        "max_retries": max_retries,
+    }
+
+
+def _start_generation(img_bytes: bytes, mime: str, options: dict) -> dict:
+    """Upload one image and submit its ComfyUI workflow."""
+    if not comfy.is_up() and not ensure_comfy():
+        raise ComfyError("ComfyUI is not running and could not be started")
+
+    job_id = "golem" + uuid.uuid4().hex[:10]
+    up_name = f"{job_id}.{_image_extension(mime)}"
+    comfy.upload_image(img_bytes, up_name)
+    workflow = _build_workflow(up_name, job_id, options)
+    response = comfy.queue_prompt(workflow)
+    prompt_id = response.get("prompt_id")
+    if not prompt_id:
+        raise ComfyError("ComfyUI did not return a prompt id")
+
+    job = {
+        "id": job_id,
+        "prompt_id": prompt_id,
+        "mode": options["mode"],
+        "detail": options["detail"],
+        "created": time.time(),
+        "status": "queued",
+        "error": None,
+    }
+    with _JOBS_LOCK:
+        JOBS[job_id] = job
+    return job
+
+
+def _unique_asset_slug_locked(name: str) -> str:
+    base = _safe_name(name)
+    used = {item.get("slug") for item in QUEUE["items"]}
+    collection_dir = COLLECTIONS / _safe_name(QUEUE.get("collection", "Fruit Collection"),
+                                               "collection")
+    slug = base
+    number = 2
+    while slug in used or (collection_dir / slug).exists():
+        slug = f"{base}-{number}"
+        number += 1
+    return slug
+
+
+def _add_queue_image(name: str, description: str, img_bytes: bytes, mime: str,
+                     options: dict) -> dict:
+    if not img_bytes:
+        raise ValueError("empty image")
+    if len(img_bytes) > 30 * 1024 * 1024:
+        raise ValueError("image is larger than 30 MB")
+    with _QUEUE_LOCK:
+        item_id = "item" + uuid.uuid4().hex[:10]
+        slug = _unique_asset_slug_locked(name)
+        source = QUEUE_INPUTS / f"{item_id}-{slug}.{_image_extension(mime)}"
+        source.write_bytes(img_bytes)
+        item = {
+            "id": item_id,
+            "name": (name or slug).strip()[:120],
+            "slug": slug,
+            "description": (description or "").strip()[:500],
+            "source": str(source),
+            "mime": mime,
+            "status": "pending",
+            "error": None,
+            "attempts": 0,
+            "created": time.time(),
+            **options,
+        }
+        QUEUE["items"].append(item)
+        QUEUE["finished"] = None
+        _save_queue_locked()
+    _QUEUE_WAKE.set()
+    return item
+
+
+def _scan_inbox(options: dict | None = None) -> int:
+    """Move loose images from data/inbox into the persistent queue."""
+    options = options or _generation_options({})
+    added = 0
+    for source in sorted(INBOX.iterdir()):
+        if not source.is_file() or source.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+            continue
+        mime = mimetypes.guess_type(str(source))[0] or "image/png"
+        description_file = source.with_suffix(".txt")
+        description = ""
+        if description_file.is_file():
+            try:
+                description = description_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                pass
+        try:
+            item = _add_queue_image(source.stem, description, source.read_bytes(), mime, options)
+            queued_source = Path(item["source"])
+            # _add_queue_image already copied the bytes; remove the inbox copy so
+            # it is not imported again. The queue copy remains available.
+            if queued_source.is_file():
+                source.unlink()
+                if description_file.is_file():
+                    description_file.unlink()
+            added += 1
+        except (OSError, ValueError):
+            continue
+    return added
+
+
+def _copy_queue_outputs(item: dict, job: dict) -> None:
+    collection = _safe_name(item.get("collection") or QUEUE.get("collection", "Fruit Collection"),
+                            "collection")
+    target = COLLECTIONS / collection / item["slug"]
+    if target.exists() and not item.get("output_dir"):
+        base = item["slug"]
+        number = 2
+        while target.exists():
+            item["slug"] = f"{base}-{number}"
+            target = COLLECTIONS / collection / item["slug"]
+            number += 1
+    target.mkdir(parents=True, exist_ok=True)
+
+    source = Path(item["source"])
+    if source.is_file():
+        shutil.copy2(source, target / f"source{source.suffix.lower()}")
+
+    saved: list[dict] = []
+    preview_saved: Path | None = None
+    for index, entry in enumerate(job.get("downloads", [])):
+        src = Path(entry["path"])
+        if entry.get("kind") == "unrigged_zip" and not src.is_file():
+            ok, detail = make_unrigged_zip(entry["src"], src, name=item["slug"])
+            if not ok:
+                raise OSError(f"could not build unrigged ZIP: {detail}")
+        if not src.is_file():
+            continue
+        suffix = src.suffix.lower()
+        if entry.get("kind") == "unrigged_zip":
+            filename = f"{item['slug']}-unrigged.zip"
+        elif index and suffix == ".glb":
+            filename = f"{item['slug']}-{index + 1}.glb"
+        else:
+            filename = f"{item['slug']}{suffix}"
+        destination = target / filename
+        shutil.copy2(src, destination)
+        saved.append({"label": entry["label"], "path": str(destination), "name": filename})
+        if suffix == ".glb" and preview_saved is None:
+            preview_saved = destination
+
+    # A preview can occasionally exist even if a workflow download declaration
+    # changes. Preserve it so the collection remains inspectable.
+    original_preview = Path(job["preview_file"]) if job.get("preview_file") else None
+    if preview_saved is None and original_preview and original_preview.is_file():
+        preview_saved = target / f"{item['slug']}.glb"
+        shutil.copy2(original_preview, preview_saved)
+        saved.append({"label": "Model GLB", "path": str(preview_saved),
+                      "name": preview_saved.name})
+
+    metadata = {
+        "name": item["name"],
+        "description": item.get("description", ""),
+        "source": source.name,
+        "mode": item["mode"],
+        "detail": item["detail"],
+        "poly": item["poly"],
+        "texture": item["texture"],
+        "seed": item["seed"],
+        "stats": job.get("stats"),
+        "generated": time.time(),
+    }
+    (target / "metadata.json").write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    item["output_dir"] = str(target.resolve())
+    item["downloads"] = saved
+    item["preview_file"] = str(preview_saved) if preview_saved else None
+    item["stats"] = job.get("stats")
+
+
+def _set_queue_item_status(item: dict, status: str, error: str | None = None) -> None:
+    with _QUEUE_LOCK:
+        item["status"] = status
+        item["error"] = error
+        _save_queue_locked()
+
+
+def _run_queue_item(item: dict) -> None:
+    started = time.time()
+    item["attempts"] = int(item.get("attempts", 0)) + 1
+    item.setdefault("collection", QUEUE.get("collection", "Fruit Collection"))
+    _set_queue_item_status(item, "uploading")
+    source = Path(item["source"])
+    options = {key: item[key] for key in (
+        "mode", "detail", "poly", "texture", "seed", "no_fingers", "max_retries"
+    )}
+    try:
+        job = _start_generation(source.read_bytes(), item.get("mime", "image/png"), options)
+        with _QUEUE_LOCK:
+            item["job_id"] = job["id"]
+            item["status"] = "queued"
+            _save_queue_locked()
+        while job["status"] not in ("done", "error"):
+            time.sleep(2)
+            if QUEUE_JOB_TIMEOUT > 0 and time.time() - started > QUEUE_JOB_TIMEOUT:
+                comfy.interrupt()
+                job["status"] = "error"
+                job["error"] = "queue timeout"
+                raise ComfyError(
+                    f"generation exceeded the {int(QUEUE_JOB_TIMEOUT)} second queue timeout"
+                )
+            with _JOBS_LOCK:
+                _poll_job(job)
+            status = job["status"] if job["status"] in ("queued", "running") else item["status"]
+            if status != item.get("status"):
+                _set_queue_item_status(item, status)
+        if job["status"] == "error":
+            raise ComfyError(job.get("error") or "generation failed")
+        _set_queue_item_status(item, "saving")
+        _copy_queue_outputs(item, job)
+        with _QUEUE_LOCK:
+            item["status"] = "done"
+            item["error"] = None
+            item["duration"] = round(time.time() - started, 1)
+            _save_queue_locked()
+    except (ComfyError, OSError, ValueError) as exc:
+        with _QUEUE_LOCK:
+            item["duration"] = round(time.time() - started, 1)
+            item["error"] = str(exc)
+            if item["attempts"] <= int(item.get("max_retries", 1)):
+                item["status"] = "pending"
+            else:
+                item["status"] = "failed"
+            _save_queue_locked()
+
+
+def _queue_worker() -> None:
+    global BUSY
+    while True:
+        _QUEUE_WAKE.wait()
+        _QUEUE_WAKE.clear()
+        while True:
+            with _QUEUE_LOCK:
+                if not QUEUE.get("running"):
+                    BUSY = any(j.get("status") in ("queued", "running") for j in JOBS.values())
+                    break
+                item = next((candidate for candidate in QUEUE["items"]
+                             if candidate.get("status") == "pending"), None)
+                if item is None:
+                    QUEUE["running"] = False
+                    QUEUE["finished"] = time.time()
+                    _save_queue_locked()
+                    BUSY = any(j.get("status") in ("queued", "running") for j in JOBS.values())
+                    break
+                BUSY = True
+            _run_queue_item(item)
+
+
+def _ensure_queue_thread() -> None:
+    global _QUEUE_THREAD
+    if _QUEUE_THREAD is None or not _QUEUE_THREAD.is_alive():
+        _QUEUE_THREAD = threading.Thread(target=_queue_worker, name="golem-queue", daemon=True)
+        _QUEUE_THREAD.start()
+
+
 # ---------------------------------------------------------------- request handler
 class Handler(BaseHTTPRequestHandler):
     server_version = "Golem"
@@ -319,9 +760,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_static("index.html")
         if path == "/api/status":
             return self._api_status()
+        if path == "/api/queue":
+            return self._json(200, _queue_public())
         if path == "/api/ping":
             _touch()
             return self._json(200, {"ok": True})
+        m = re.match(r"^/api/queue/source/([\w\-]+)$", path)
+        if m:
+            return self._api_queue_file(m.group(1), "source")
+        m = re.match(r"^/api/queue/model/([\w\-]+)$", path)
+        if m:
+            return self._api_queue_file(m.group(1), "model")
+        m = re.match(r"^/api/queue/download/([\w\-]+)/(\d+)$", path)
+        if m:
+            return self._api_queue_download(m.group(1), int(m.group(2)))
         m = re.match(r"^/api/jobs/([\w\-]+)$", path)
         if m:
             return self._api_job(m.group(1))
@@ -344,6 +796,16 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/generate":
             return self._api_generate()
+        if path == "/api/queue/add":
+            return self._api_queue_add()
+        if path == "/api/queue/start":
+            return self._api_queue_start()
+        if path == "/api/queue/pause":
+            return self._api_queue_pause()
+        if path == "/api/queue/retry-failed":
+            return self._api_queue_retry_failed()
+        if path == "/api/queue/scan":
+            return self._api_queue_scan()
         if path == "/api/comfy-start":
             ok = ensure_comfy()
             return self._json(200 if ok else 503, {"comfy_up": ok})
@@ -384,61 +846,118 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self._read_body() or b"{}")
         except json.JSONDecodeError:
             return self._json(400, {"error": "bad json"})
-        data_url = payload.get("image_data") or ""
-        mode = payload.get("mode", "mesh")
-        detail = payload.get("detail", "standard")
-        poly = payload.get("poly", "game")
-        texture = str(payload.get("texture", "1024"))
-        no_fingers = bool(payload.get("no_fingers", False))
-        seed = int(payload.get("seed", 42))
-        if mode not in ("mesh", "textured", "rigged", "rigged_textured"):
-            return self._json(400, {"error": "unknown mode"})
-        m = re.match(r"^data:(image/\w+);base64,(.+)$", data_url, re.DOTALL)
-        if not m:
-            return self._json(400, {"error": "image required (data URL)"})
         try:
-            img_bytes = base64.b64decode(m.group(2))
-        except Exception:
-            return self._json(400, {"error": "bad image data"})
-
-        if not comfy.is_up():
-            if not ensure_comfy():
-                return self._json(503, {"error": "ComfyUI is not running and could not be started"})
-
-        job_id = "golem" + uuid.uuid4().hex[:10]
-        ext = "png" if "png" in m.group(1) else "jpg"
-        up_name = f"{job_id}.{ext}"
-        try:
-            comfy.upload_image(img_bytes, up_name)
+            img_bytes, mime = _decode_image_data(payload.get("image_data") or "")
+            options = _generation_options(payload)
+            job = _start_generation(img_bytes, mime, options)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
         except ComfyError as exc:
-            return self._json(502, {"error": f"upload failed: {exc}"})
+            return self._json(502, {"error": str(exc)})
+        self._json(200, {"job_id": job["id"]})
 
-        if mode == "rigged_textured":
-            wf = build_textured_rigged_workflow(up_name, job_id, seed=seed, detail=detail,
-                                                poly=poly, texture=texture,
-                                                no_fingers=no_fingers)
-        elif mode == "rigged":
-            wf = build_rigged_workflow(up_name, job_id, seed=seed, detail=detail,
-                                       no_fingers=no_fingers, poly=poly)
-        elif mode == "textured":
-            wf = build_textured_workflow(up_name, job_id, seed=seed, detail=detail,
-                                         poly=poly, texture=texture)
-        else:
-            wf = build_mesh_workflow(up_name, job_id, seed=seed, detail=detail, poly=poly)
-
+    def _api_queue_add(self):
         try:
-            res = comfy.queue_prompt(wf)
-        except ComfyError as exc:
-            return self._json(502, {"error": f"queue failed: {exc}"})
-        prompt_id = res.get("prompt_id")
-        if not prompt_id:
-            return self._json(502, {"error": "ComfyUI did not return a prompt id"})
+            payload = json.loads(self._read_body() or b"{}")
+            img_bytes, mime = _decode_image_data(payload.get("image_data") or "")
+            options = _generation_options(payload)
+            item = _add_queue_image(
+                str(payload.get("name") or "Untitled asset"),
+                str(payload.get("description") or ""),
+                img_bytes,
+                mime,
+                options,
+            )
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "bad json"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, {"item_id": item["id"], "queue": _queue_public()})
 
-        job = {"id": job_id, "prompt_id": prompt_id, "mode": mode, "detail": detail,
-               "created": time.time(), "status": "queued", "error": None}
-        with _JOBS_LOCK:
-            JOBS[job_id] = job
-        self._json(200, {"job_id": job_id})
+    def _api_queue_start(self):
+        try:
+            payload = json.loads(self._read_body() or b"{}")
+            options = _generation_options(payload)
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "bad json"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        collection = str(payload.get("collection") or "Fruit Collection").strip()[:100]
+        _scan_inbox(options)
+        with _QUEUE_LOCK:
+            if not any(item.get("status") == "pending" for item in QUEUE["items"]):
+                return self._json(409, {"error": "there are no pending items",
+                                        "queue": _queue_public()})
+            QUEUE["collection"] = collection or "Fruit Collection"
+            for item in QUEUE["items"]:
+                if item.get("status") == "pending":
+                    item["collection"] = QUEUE["collection"]
+            QUEUE["running"] = True
+            QUEUE["finished"] = None
+            _save_queue_locked()
+        _ensure_queue_thread()
+        _QUEUE_WAKE.set()
+        return self._json(200, _queue_public())
+
+    def _api_queue_pause(self):
+        with _QUEUE_LOCK:
+            QUEUE["running"] = False
+            _save_queue_locked()
+        return self._json(200, _queue_public())
+
+    def _api_queue_retry_failed(self):
+        retried = 0
+        with _QUEUE_LOCK:
+            for item in QUEUE["items"]:
+                if item.get("status") == "failed":
+                    item["status"] = "pending"
+                    item["error"] = None
+                    item["attempts"] = 0
+                    retried += 1
+            _save_queue_locked()
+        return self._json(200, {"retried": retried, "queue": _queue_public()})
+
+    def _api_queue_scan(self):
+        try:
+            payload = json.loads(self._read_body() or b"{}")
+            options = _generation_options(payload)
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "bad json"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        added = _scan_inbox(options)
+        return self._json(200, {"added": added, "queue": _queue_public()})
+
+    def _api_queue_file(self, item_id: str, kind: str):
+        item = _queue_item(item_id)
+        if not item:
+            return self._json(404, {"error": "unknown queue item"})
+        raw_path = item.get("source") if kind == "source" else item.get("preview_file")
+        if not raw_path:
+            return self._json(404, {"error": f"no {kind} file"})
+        path = Path(raw_path)
+        if not path.is_file():
+            return self._json(404, {"error": "file missing"})
+        ctype = (mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+                 if kind == "source" else "model/gltf-binary")
+        self._send(200, path.read_bytes(), ctype)
+
+    def _api_queue_download(self, item_id: str, index: int):
+        item = _queue_item(item_id)
+        if not item:
+            return self._json(404, {"error": "unknown queue item"})
+        downloads = item.get("downloads", [])
+        if index < 0 or index >= len(downloads):
+            return self._json(404, {"error": "no such file"})
+        path = Path(downloads[index]["path"])
+        if not path.is_file():
+            return self._json(404, {"error": "file missing"})
+        self._send(
+            200,
+            path.read_bytes(),
+            "application/octet-stream",
+            {"Content-Disposition": f'attachment; filename="{downloads[index]["name"]}"'},
+        )
 
     def _api_job(self, job_id: str):
         global BUSY
@@ -548,9 +1067,14 @@ def main():
     print("Press Ctrl+C to stop."
           + ("" if keep_comfy else "  ComfyUI stops with it, freeing RAM and VRAM."))
 
+    _ensure_queue_thread()
+    if QUEUE.get("running"):
+        print("Resuming the unattended queue from its saved state.")
+        _QUEUE_WAKE.set()
+
     if IDLE_TIMEOUT > 0:
-        print(f"Closing the browser tab stops Golem automatically "
-              f"(after {int(IDLE_TIMEOUT)}s).")
+        print(f"Closing the browser tab stops Golem automatically after idle "
+              f"{int(IDLE_TIMEOUT)}s (active queues keep it alive).")
         threading.Thread(target=_idle_watchdog, args=(httpd,), daemon=True).start()
 
     if "--open" in sys.argv:
@@ -573,4 +1097,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

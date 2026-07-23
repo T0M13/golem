@@ -15,6 +15,11 @@
   var busyText = $("busyText"), busySub = $("busySub"), errText = $("errText");
   var footMeta = $("footMeta"), downloads = $("downloads");
   var enginePill = $("enginePill"), engineText = $("engineText");
+  var queueFiles = $("queueFiles"), queueCollection = $("queueCollection");
+  var queueRetries = $("queueRetries"), queueStart = $("queueStart"), queuePause = $("queuePause");
+  var queueRetry = $("queueRetry"), queueScan = $("queueScan"), queueList = $("queueList");
+  var queueEmpty = $("queueEmpty"), queueCount = $("queueCount"), queueState = $("queueState");
+  var queueOutput = $("queueOutput");
 
   // ---------------------------------------------------------------- status
   function refreshStatus() {
@@ -176,6 +181,201 @@
     if (j.preview_url) loadModel(j.preview_url, j.mode);
     else overlayIdle.classList.remove("hidden");
   }
+
+  // ---------------------------------------------------------------- unattended queue
+  function queueOptions() {
+    return {
+      mode: resolveMode(),
+      detail: detailSel.value,
+      poly: polySel.value,
+      texture: textureSel.value,
+      seed: parseInt(seedInput.value || "42", 10),
+      no_fingers: noFingers.checked,
+      max_retries: parseInt(queueRetries.value || "1", 10)
+    };
+  }
+
+  function postJSON(url, payload) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    }).then(function (response) {
+      return response.json().then(function (body) {
+        if (!response.ok) throw new Error(body.error || "request failed");
+        return body;
+      });
+    });
+  }
+
+  function fileData(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = function () { reject(new Error("could not read " + file.name)); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function assetName(filename) {
+    return filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Untitled asset";
+  }
+
+  function addQueueFiles(files) {
+    var selected = Array.prototype.filter.call(files || [], function (file) {
+      return /^image\//.test(file.type);
+    });
+    if (!selected.length) return;
+    var options = queueOptions();
+    var completed = 0;
+    queueState.textContent = "Adding 0 / " + selected.length;
+    selected.reduce(function (chain, file) {
+      return chain.then(function () {
+        return fileData(file).then(function (data) {
+          return postJSON("/api/queue/add", Object.assign({}, options, {
+            name: assetName(file.name),
+            image_data: data
+          }));
+        }).then(function () {
+          completed += 1;
+          queueState.textContent = "Adding " + completed + " / " + selected.length;
+          return refreshQueue();
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      queueState.textContent = "Ready";
+      queueFiles.value = "";
+      refreshQueue();
+    }).catch(function (error) {
+      queueState.textContent = error.message;
+      refreshQueue();
+    });
+  }
+
+  function renderQueue(queue) {
+    var items = queue.items || [], counts = queue.counts || {};
+    queueCount.textContent = items.length + (items.length === 1 ? " job" : " jobs");
+    var active = (counts.uploading || 0) + (counts.queued || 0) +
+      (counts.running || 0) + (counts.saving || 0);
+    if (queue.running || active) {
+      queueState.textContent = (counts.done || 0) + " done · " +
+        ((counts.pending || 0) + active) + " remaining";
+    } else if (counts.failed) {
+      queueState.textContent = counts.failed + " failed";
+    } else if (items.length && counts.done === items.length) {
+      queueState.textContent = "Finished";
+    } else {
+      queueState.textContent = items.length ? "Paused" : "Idle";
+    }
+    if (document.activeElement !== queueCollection) {
+      queueCollection.value = queue.collection || "Fruit Collection";
+    }
+    queueOutput.textContent = queue.output_root ? ("Models: " + queue.output_root) : "";
+    queueStart.classList.toggle("hidden", !!queue.running);
+    queuePause.classList.toggle("hidden", !queue.running);
+    queueRetry.classList.toggle("hidden", !(counts.failed > 0));
+    queueEmpty.classList.toggle("hidden", items.length > 0);
+    queueList.classList.toggle("hidden", items.length === 0);
+    queueList.innerHTML = "";
+
+    items.forEach(function (item) {
+      var row = document.createElement("div");
+      row.className = "queue-item";
+
+      var image = document.createElement("img");
+      image.className = "queue-thumb";
+      image.src = item.source_url;
+      image.alt = "";
+      row.appendChild(image);
+
+      var name = document.createElement("div");
+      name.className = "queue-name";
+      var title = document.createElement("strong");
+      title.textContent = item.name;
+      var subtitle = document.createElement("small");
+      subtitle.textContent = item.description || ("Seed " + item.seed);
+      name.appendChild(title);
+      name.appendChild(subtitle);
+      row.appendChild(name);
+
+      var budget = document.createElement("span");
+      budget.className = "queue-setting";
+      budget.textContent = item.poly === "lowpoly" ? "1.5k tris" : item.poly;
+      row.appendChild(budget);
+
+      var texture = document.createElement("span");
+      texture.className = "queue-setting";
+      texture.textContent = item.mode.indexOf("textured") >= 0 ? (item.texture + " texture") : "No texture";
+      row.appendChild(texture);
+
+      var detail = document.createElement("div");
+      var status = document.createElement("span");
+      status.className = "queue-status " + item.status;
+      status.textContent = item.status;
+      detail.appendChild(status);
+      if (item.error || item.output_dir) {
+        var info = document.createElement("div");
+        info.className = "queue-detail";
+        info.title = item.error || item.output_dir;
+        info.textContent = item.error || item.output_dir;
+        detail.appendChild(info);
+      }
+      row.appendChild(detail);
+
+      var actions = document.createElement("div");
+      actions.className = "queue-actions";
+      if (item.preview_url) {
+        var preview = document.createElement("button");
+        preview.className = "dl";
+        preview.textContent = "Preview";
+        preview.addEventListener("click", function () {
+          loadModel(item.preview_url, item.mode);
+          document.querySelector(".stage").scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+        actions.appendChild(preview);
+      }
+      (item.downloads || []).slice(0, 1).forEach(function (download) {
+        var link = document.createElement("a");
+        link.className = "dl";
+        link.href = download.url;
+        link.setAttribute("download", "");
+        link.textContent = "Download";
+        actions.appendChild(link);
+      });
+      row.appendChild(actions);
+      queueList.appendChild(row);
+    });
+  }
+
+  function refreshQueue() {
+    return fetch("/api/queue").then(function (response) { return response.json(); })
+      .then(renderQueue).catch(function () { queueState.textContent = "Queue unavailable"; });
+  }
+
+  queueFiles.addEventListener("change", function (event) { addQueueFiles(event.target.files); });
+  queueStart.addEventListener("click", function () {
+    queueStart.disabled = true;
+    postJSON("/api/queue/start", Object.assign({}, queueOptions(), {
+      collection: queueCollection.value || "Fruit Collection"
+    })).then(renderQueue).catch(function (error) {
+      queueState.textContent = error.message;
+    }).then(function () { queueStart.disabled = false; });
+  });
+  queuePause.addEventListener("click", function () {
+    postJSON("/api/queue/pause", {}).then(renderQueue)
+      .catch(function (error) { queueState.textContent = error.message; });
+  });
+  queueRetry.addEventListener("click", function () {
+    postJSON("/api/queue/retry-failed", {}).then(function (response) {
+      renderQueue(response.queue);
+    }).catch(function (error) { queueState.textContent = error.message; });
+  });
+  queueScan.addEventListener("click", function () {
+    postJSON("/api/queue/scan", queueOptions()).then(function (response) {
+      renderQueue(response.queue);
+      queueState.textContent = response.added ? (response.added + " images added") : "Inbox is empty";
+    }).catch(function (error) { queueState.textContent = error.message; });
+  });
 
   // ---------------------------------------------------------------- overlays
   function hideOverlays() { overlayIdle.classList.add("hidden"); overlayBusy.classList.add("hidden"); overlayError.classList.add("hidden"); }
@@ -367,9 +567,11 @@
   try { syncControls(); } catch (e) { console.error(e); }
   refreshStatus();
   setInterval(refreshStatus, 15000);
+  refreshQueue();
+  setInterval(refreshQueue, 2500);
 
-  // Tell the server this tab is alive. When you close it, Golem shuts itself
-  // down (and the ComfyUI it started) so nothing keeps eating RAM and VRAM.
+  // Tell the server this tab is alive. After it closes, Golem shuts down once
+  // any unattended queue has finished, so active batches are not interrupted.
   function ping() { fetch("/api/ping").catch(function () {}); }
   ping();
   setInterval(ping, 20000);
