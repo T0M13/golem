@@ -131,8 +131,9 @@ Close the tab, run `Stop Golem.cmd`, then start it again. If it keeps happening,
 please [open an issue](https://github.com/T0M13/golem/issues) and say what you did.
 
 **Can I sell what I make?**
-The models you make are yours, but the AI models underneath have their own licences.
-Check those before selling anything you generate.
+The models you make are yours, but the AI models underneath have their own licences —
+some restrict commercial use. Please read [NOTICE.md](NOTICE.md) before selling
+anything you generate.
 
 ## For tinkerers
 

@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Golem is a front end for other open-source projects, each with its own licence:
-ComfyUI, Hunyuan3D (Tencent), ComfyUI-Hunyuan3DWrapper, ComfyUI-UniRig, UniRig,
-Make-It-Animatable and three.js. The AI model weights downloaded during setup are
-covered by their own terms - check them before using generated models commercially.
