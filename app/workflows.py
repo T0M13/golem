@@ -4,7 +4,7 @@ Two graphs, both proven working against ComfyUI + ComfyUI-Hunyuan3DWrapper +
 ComfyUI-UniRig:
 
   - build_mesh_workflow:   image -> textured-less 3D mesh -> export GLB (props)
-  - build_rigged_workflow: image -> 3D mesh -> Mixamo auto-rig -> FBX + GLB (characters)
+  - build_rigged_workflow: image -> 3D mesh -> auto-rig (skeleton) -> FBX + GLB (characters)
 
 Output filenames are made deterministic per job so the server can find the
 result on disk without guessing ComfyUI's auto-increment counter.
@@ -126,7 +126,7 @@ def build_textured_rigged_workflow(image_filename: str, job_id: str, seed: int =
 
     Runs the full texture pipeline, then feeds the *textured* mesh
     (Hy3DApplyTexture, node 98) into the Make-It-Animatable rigger, so the
-    exported FBX/GLB carries the texture and the Mixamo skeleton.
+    exported FBX/GLB carries both the texture and the skeleton.
 
     reset_to_rest=False keeps the mesh exactly as generated (important for
     characters with detached limbs - Rayman style - which get torn apart when

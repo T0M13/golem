@@ -1,13 +1,13 @@
-"""Package a textured mesh for Mixamo's auto-rigger.
+"""Package a textured mesh as a zip for an online auto-rigger.
 
-Mixamo rigs an *unrigged* mesh: you upload the model, place a few markers
-(chin, wrists, elbows, knees, groin) and it generates its own skeleton and
-skin weights. That gives far better animation than uploading a mesh that is
-already rigged, which fights Mixamo's own rig.
+Online auto-riggers work best from an *unrigged* mesh: you upload the model, mark
+a few points (chin, wrists, elbows, knees, groin) and the service builds its own
+skeleton and skin weights. That beats uploading a mesh that already has a skeleton,
+which fights the new one.
 
-Mixamo accepts .obj/.fbx and .zip. We emit a zip containing OBJ + MTL +
-texture so the colours survive the upload (a lone .fbx leaves its texture
-behind in a sibling .fbm folder, which is why models arrive white).
+We emit a zip containing OBJ + MTL + texture so the colours survive the upload. A
+lone .fbx keeps its texture in a sibling .fbm folder, so uploading just the .fbx
+would arrive white.
 """
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ import zipfile
 from pathlib import Path
 
 
-def make_mixamo_zip(glb_path: str | Path, out_zip: str | Path,
-                    name: str = "model") -> tuple[bool, str]:
-    """Convert a textured GLB into an OBJ+MTL+texture zip for Mixamo."""
+def make_unrigged_zip(glb_path: str | Path, out_zip: str | Path,
+                      name: str = "model") -> tuple[bool, str]:
+    """Convert a textured GLB into an OBJ+MTL+texture zip."""
     glb_path, out_zip = Path(glb_path), Path(out_zip)
     try:
         import trimesh  # optional; present in the ComfyUI venv
@@ -42,7 +42,7 @@ def make_mixamo_zip(glb_path: str | Path, out_zip: str | Path,
         else:
             mesh = scene
 
-        tmp = out_zip.parent / f"_{name}_mixamo"
+        tmp = out_zip.parent / f"_{name}_unrigged"
         tmp.mkdir(parents=True, exist_ok=True)
         obj_path = tmp / f"{name}.obj"
         # trimesh writes the .obj, its .mtl and the texture image next to it

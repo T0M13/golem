@@ -4,27 +4,43 @@ Golem turns a **picture into a 3D model** on your own computer. Drop in a photo 
 drawing, wait about a minute, and you get a model you can spin around, download, and
 use in a game.
 
-Everything runs offline on your own machine. Nothing is uploaded, nothing is paid for,
-and no account is needed.
+It runs locally through [ComfyUI](https://github.com/comfyanonymous/ComfyUI) — your
+pictures and the models you make stay on your machine.
 
 > **Work in progress:** Golem works and is used daily, but it is still being built.
 > Some things are rough and features will change. Anyone is welcome to try it and
 > [report a problem](https://github.com/T0M13/golem/issues).
 
-![A generated character spinning](docs/media/turntable-character.gif)
-![A generated banana spinning](docs/media/turntable-banana.gif)
+## Examples
 
-*Both of these were made from a single picture, by Golem, on a home PC.*
+Each of these started as a single picture on the left. Golem made the spinning 3D
+model on the right — shape, colours and all.
+
+<table>
+  <tr>
+    <th>Picture you give it</th>
+    <th>Model you get back</th>
+  </tr>
+  <tr>
+    <td><img src="docs/media/example-character-source.png" width="240" alt="A generated cartoon character"></td>
+    <td><img src="docs/media/turntable-character.gif" width="240" alt="The character as a 3D model"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/media/example-prop-source.png" width="240" alt="A generated prop"></td>
+    <td><img src="docs/media/turntable-prop.gif" width="240" alt="The prop as a 3D model"></td>
+  </tr>
+</table>
+
+*The pictures above were also made on the same PC, with a normal image generator. Any
+picture works — a photo, a drawing, or something you made in another tool.*
 
 ## What can you do today?
 
 - Turn any picture of an object into a 3D model.
 - Keep the **colours from the picture**, painted onto the model automatically.
 - Choose how detailed the model is, from tiny **low poly** up to high detail.
-- Turn a picture of a character into a model **with a skeleton**, so it can be animated.
+- Give a character a **skeleton**, so it is ready to be animated.
 - Spin the result around in your browser before downloading it.
-- Get a **Mixamo-ready** file so you can add walking, running and dancing animations
-  for free.
 - Use the models in Unity, Godot, Blender, or anything else that opens `.glb` or `.fbx`.
 
 ## What you need
@@ -66,22 +82,21 @@ want to stop it straight away.
 ## How to make a model
 
 1. **Drag a picture** into the box on the left.
-2. Choose **Prop** for an object, or **Character** for someone you want to animate.
+2. Choose **Prop** for an object, or **Character** for someone you want a skeleton for.
 3. Leave **Match colours from the image** ticked so the model keeps its colours.
 4. Press **Generate**.
 5. Spin the model around, then press a **Download** button.
 
 A model takes about 20 seconds to 2 minutes, depending on your settings.
 
-<!-- Screenshots go here once taken:
+<!-- Screenshots of the app go here once taken:
 ![The Golem window](docs/media/screenshot-app.png)
-![A finished model in the preview](docs/media/screenshot-result.png)
 -->
 
 ### Which picture works best?
 
 - **One single object**, in the middle of the picture.
-- A **plain background** (Golem removes it, but a simple one helps).
+- A **plain background**, and no shadow on the floor under the subject.
 - The **whole thing visible** — for a character, head to feet.
 - For characters, arms slightly away from the body works best.
 
@@ -96,31 +111,16 @@ A model takes about 20 seconds to 2 minutes, depending on your settings.
 Simple objects look fine with a small texture. Save the big textures for faces and
 detailed props.
 
-## Animating a character (free, with Mixamo)
+## Getting a character moving
 
-[Mixamo](https://www.mixamo.com) is a free Adobe website full of ready-made
-animations. Golem gives you a file made especially for it.
+For a **Character**, Golem gives you two useful downloads:
 
-1. Make a **Character** with colours turned on.
-2. Download the **Mixamo-ready ZIP**.
-3. Upload that zip to Mixamo, follow its short guide to place the markers, and press
-   *Auto-Rig*.
-4. Pick any animation, download it, and drop the result into your game.
-
-Use the Mixamo zip rather than the FBX for this. Mixamo builds its own skeleton and
-does a better job when it starts from a model that has none.
-
-If you would rather not use Mixamo, the **Textured + rigged FBX** download already
-contains a skeleton and works directly in Unity.
+- A model **with a skeleton already built in** (`.fbx` / `.glb`), which works directly
+  in Unity and other game engines.
+- An **unrigged mesh** (a `.zip` with the model and its texture), in case you prefer to
+  add the skeleton yourself with another tool.
 
 ## Frequently asked
-
-**Does this send my pictures anywhere?**
-No. Everything happens on your computer. Golem only uses the internet the first time,
-to download the software and the model files.
-
-**Is it free?**
-Yes, and so is everything it installs.
 
 **My computer got slow.**
 Run **`Stop Golem.cmd`**. The 3D engine uses several gigabytes of memory while it is
@@ -132,8 +132,7 @@ please [open an issue](https://github.com/T0M13/golem/issues) and say what you d
 
 **Can I sell what I make?**
 The models you make are yours, but the AI models underneath have their own licences —
-some restrict commercial use. Please read [NOTICE.md](NOTICE.md) before selling
-anything you generate.
+some restrict commercial use. Please read [NOTICE.md](NOTICE.md) first.
 
 ## For tinkerers
 
@@ -156,7 +155,7 @@ Useful settings, if you want them:
 
 ## Built on
 
-Golem is a friendly front end for some excellent open-source work:
+Golem is a front end for some excellent open-source work:
 
 - [ComfyUI](https://github.com/comfyanonymous/ComfyUI) — the engine everything runs on
 - [Hunyuan3D](https://github.com/Tencent-Hunyuan/Hunyuan3D-2) by Tencent — picture to
@@ -167,4 +166,4 @@ Golem is a friendly front end for some excellent open-source work:
   [Make-It-Animatable](https://github.com/jasongzy/Make-It-Animatable) — the skeletons
 - [three.js](https://threejs.org) — the 3D preview
 
-Thank you to everyone who made those.
+Thank you to everyone who made those. See [NOTICE.md](NOTICE.md) for licences.

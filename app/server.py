@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .comfy_client import ComfyClient, ComfyError
 from .glbinfo import glb_stats
-from .mixamo import make_mixamo_zip
+from .packaging import make_unrigged_zip
 from .workflows import (build_mesh_workflow, build_rigged_workflow,
                         build_textured_workflow, build_textured_rigged_workflow,
                         expected_outputs)
@@ -200,20 +200,26 @@ def _resolve_outputs(job: dict) -> None:
     else:
         glb = _find_one(spec["preview_glob"])
         if glb:
+            # strip any reconstructed floor/shadow slab before showing/serving it
+            try:
+                from .cleanup import clean_glb_file
+                clean_glb_file(glb)
+            except Exception:
+                pass
             preview_file = glb
             label = spec["downloads"][0]["label"] if spec.get("downloads") else "Mesh GLB"
             downloads.append({"label": label, "path": str(glb), "name": glb.name})
-    # Mixamo wants an UNRIGGED textured mesh so its own auto-rigger can do the
-    # bone placement. Both textured modes leave one at output/3D/<job>_*.glb.
+    # An unrigged, textured mesh that online auto-riggers can bone up themselves.
+    # Both textured modes leave one at output/3D/<job>_*.glb.
     if job["mode"] in ("textured", "rigged_textured"):
-        untextured_rig_free = _find_one(f"3D/{job['id']}_*.glb")
-        if untextured_rig_free:
+        rig_free = _find_one(f"3D/{job['id']}_*.glb")
+        if rig_free:
             downloads.append({
-                "label": "Mixamo-ready ZIP",
-                "kind": "mixamo",
-                "src": str(untextured_rig_free),
-                "path": str(_output_dir() / f"{job['id']}_mixamo.zip"),
-                "name": f"{job['id']}_mixamo.zip",
+                "label": "Unrigged mesh (ZIP)",
+                "kind": "unrigged_zip",
+                "src": str(rig_free),
+                "path": str(_output_dir() / f"{job['id']}_unrigged.zip"),
+                "name": f"{job['id']}_unrigged.zip",
             })
 
     job["preview_file"] = str(preview_file) if preview_file else None
@@ -464,11 +470,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "no such file"})
         entry = downloads[idx]
         p = Path(entry["path"])
-        # the Mixamo package is built on first request (a few seconds)
-        if entry.get("kind") == "mixamo" and not p.is_file():
-            ok, detail = make_mixamo_zip(entry["src"], p, name=job["id"])
+        # the unrigged zip is built on first request (a few seconds)
+        if entry.get("kind") == "unrigged_zip" and not p.is_file():
+            ok, detail = make_unrigged_zip(entry["src"], p, name=job["id"])
             if not ok:
-                return self._json(500, {"error": f"could not build Mixamo zip: {detail}"})
+                return self._json(500, {"error": f"could not build zip: {detail}"})
         if not p.is_file():
             return self._json(404, {"error": "file missing"})
         ctype = "application/octet-stream"
