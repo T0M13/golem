@@ -1,0 +1,23 @@
+# python
+__pycache__/
+*.py[cod]
+
+# local state
+data/*.log
+data/*.pid
+comfy-path.txt
+
+# the 3D engine and model files are installed by setup, never committed
+vendor/
+
+# generated models / scratch files
+app/static/demo.glb
+app/static/testmodel.glb
+*.glb
+*.fbx
+*.obj
+!docs/media/**
+
+# os
+.DS_Store
+Thumbs.db

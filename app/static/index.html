@@ -1,0 +1,149 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Forge3D â€” image to 3D</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M12 2 3 7v10l9 5 9-5V7z" />
+            <path d="M3 7l9 5 9-5M12 12v10" />
+          </svg>
+        </span>
+        <span>Golem</span>
+      </div>
+      <div class="engine-pill" id="enginePill" title="ComfyUI backend status">
+        <i></i><span id="engineText">checkingâ€¦</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="panel controls">
+      <p class="eyebrow">Source image</p>
+
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/*" hidden />
+        <div class="drop-empty" id="dropEmpty">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4m0 0 4 4m-4-4L8 8" /><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+          </svg>
+          <span>Drop an image, or <u>browse</u></span>
+          <small>One object, plain background works best</small>
+        </div>
+        <img id="thumb" class="thumb hidden" alt="source preview" />
+      </label>
+
+      <p class="eyebrow">What are you making?</p>
+      <div class="seg" id="modeSeg">
+        <button class="seg-btn active" data-mode="prop">
+          <strong>Prop</strong><small>object / asset</small>
+        </button>
+        <button class="seg-btn" data-mode="rigged">
+          <strong>Character</strong><small>mesh + skeleton</small>
+        </button>
+      </div>
+
+      <label class="check on" id="colorsWrap">
+        <input type="checkbox" id="colors" checked />
+        <span>Match colors from the image <small>(textured, a bit slower)</small></span>
+      </label>
+
+      <div class="row">
+        <label class="field">
+          <span>Poly budget</span>
+          <select id="poly">
+            <option value="lowpoly">Low poly â€” 1.5k tris</option>
+            <option value="game" selected>Game asset â€” 8k tris</option>
+            <option value="detailed">Detailed â€” 25k tris</option>
+            <option value="max">Max â€” 50k tris</option>
+          </select>
+        </label>
+        <label class="field" id="texField">
+          <span>Texture</span>
+          <select id="texture">
+            <option value="512">512 â€” tiny</option>
+            <option value="1024" selected>1024 â€” balanced</option>
+            <option value="2048">2048 â€” sharp</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="row">
+        <label class="field">
+          <span>Detail</span>
+          <select id="detail">
+            <option value="fast">Fast</option>
+            <option value="standard" selected>Standard</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Seed</span>
+          <input type="number" id="seed" value="42" min="0" />
+        </label>
+      </div>
+
+      <p class="size-hint" id="sizeHint"></p>
+
+      <label class="check hidden" id="fingersWrap">
+        <input type="checkbox" id="noFingers" />
+        <span>Merge fingers (model has no separate fingers)</span>
+      </label>
+
+      <button class="go" id="go" disabled>
+        <span id="goLabel">Generate 3D model</span>
+      </button>
+      <p class="hint" id="hint">Add an image to begin.</p>
+    </section>
+
+    <section class="panel stage">
+      <div class="viewer-wrap">
+        <div id="viewer"></div>
+        <div class="stage-overlay" id="overlay">
+          <div class="overlay-idle" id="overlayIdle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">
+              <path d="M12 2 3 7v10l9 5 9-5V7z" /><path d="M3 7l9 5 9-5M12 12v10" />
+            </svg>
+            <p>Your 3D preview appears here</p>
+          </div>
+          <div class="overlay-busy hidden" id="overlayBusy">
+            <div class="spinner"></div>
+            <p id="busyText">Workingâ€¦</p>
+            <small id="busySub"></small>
+          </div>
+          <div class="overlay-error hidden" id="overlayError">
+            <p class="err-title">Something went wrong</p>
+            <small id="errText"></small>
+          </div>
+        </div>
+      </div>
+      <div class="stage-foot">
+        <div class="foot-meta" id="footMeta"></div>
+        <div class="foot-actions">
+          <button class="dl hidden" id="skelBtn" title="Show the generated skeleton">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="4" r="2" /><path d="M12 6v6m0 0-4 6m4-6 4 6M7 9h10" />
+            </svg>
+            <span>Skeleton</span>
+          </button>
+          <span id="downloads" class="dl-group"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/vendor/three.min.js"></script>
+  <script src="/static/vendor/GLTFLoader.js"></script>
+  <script src="/static/vendor/OrbitControls.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
+
