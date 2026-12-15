@@ -44,7 +44,7 @@ if (-not $py) {
 Write-Host ""
 Write-Host "  Golem is starting..." -ForegroundColor Yellow
 Write-Host "  Your browser will open at http://127.0.0.1:7861" -ForegroundColor DarkGray
-Write-Host "  Close the browser tab when you are done - Golem stops by itself." -ForegroundColor DarkGray
+Write-Host "  Close the tab when done. Active queues keep running until finished." -ForegroundColor DarkGray
 Write-Host ""
 
 & $py -m app.server --open

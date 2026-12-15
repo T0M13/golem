@@ -5,6 +5,10 @@ __pycache__/
 # local state
 data/*.log
 data/*.pid
+data/queue/
+data/collections/
+data/inbox/*
+!data/inbox/.gitkeep
 comfy-path.txt
 
 # the 3D engine and model files are installed by setup, never committed

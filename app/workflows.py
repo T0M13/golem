@@ -57,7 +57,7 @@ def _shape_nodes(image_filename: str, seed: int, detail: str, poly: str = "game"
         "5": {"class_type": "Hy3DPostprocessMesh",
               "inputs": {"trimesh": ["4", 0], "remove_floaters": True,
                          "remove_degenerate_faces": True, "reduce_faces": True,
-                         "max_facenum": _faces_for(poly), "smooth_normals": False}},
+                         "max_facenum": _faces_for(poly), "smooth_normals": True}},
     }
 
 
@@ -111,6 +111,7 @@ def build_textured_workflow(image_filename: str, job_id: str, seed: int = 42,
     wf["117"]["inputs"]["width"] = tex              # multiview resize before bake
     wf["117"]["inputs"]["height"] = tex
     wf["59"]["inputs"]["max_facenum"] = _faces_for(poly)
+    wf["59"]["inputs"]["smooth_normals"] = True
     wf["88"]["inputs"]["steps"] = paint_steps
     wf["88"]["inputs"]["seed"] = seed
     wf["141"]["inputs"]["seed"] = seed
